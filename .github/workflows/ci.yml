@@ -1,0 +1,98 @@
+name: GovGuide CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: govguide_test
+          POSTGRES_PASSWORD: govguide_test
+          POSTGRES_DB: govguide_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U govguide_test -d govguide_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Application tests
+        shell: bash
+        run: |
+          mkdir -p artifacts
+          set -o pipefail
+          npm run test:ci 2>&1 | tee artifacts/application-tests.log
+      - name: PostgreSQL integration
+        env:
+          TEST_DATABASE_URL: postgresql://govguide_test:govguide_test@127.0.0.1:5432/govguide_test
+        shell: bash
+        run: |
+          mkdir -p artifacts
+          set -o pipefail
+          node --test test/durable-queue.integration.test.js 2>&1 | tee artifacts/postgres-tests.log
+      - name: Citation evaluation
+        shell: bash
+        run: |
+          mkdir -p artifacts
+          set -o pipefail
+          npm run evaluate 2>&1 | tee artifacts/evaluation.log
+      - name: Publish verification logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verification-logs
+          path: artifacts/
+          if-no-files-found: warn
+
+  staging:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Build and start staging
+        shell: bash
+        run: |
+          mkdir -p artifacts
+          set -o pipefail
+          pwsh -NoProfile -File scripts/staging.ps1 up 2>&1 | tee artifacts/staging-start.log
+      - name: End-to-end staging check
+        shell: bash
+        run: |
+          mkdir -p artifacts
+          set -o pipefail
+          pwsh -NoProfile -File scripts/staging.ps1 e2e 2>&1 | tee artifacts/staging-e2e.log
+      - name: Stop staging
+        if: always()
+        shell: bash
+        run: |
+          if [ -f .staging.env ]; then
+            pwsh -NoProfile -File scripts/staging.ps1 down
+          fi
+      - name: Publish staging logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: staging-logs
+          path: artifacts/
+          if-no-files-found: warn

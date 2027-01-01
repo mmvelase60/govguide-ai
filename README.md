@@ -194,3 +194,15 @@ must establish reviewer authority and retain the original approval evidence.
 Use `.\scripts\staging.ps1 up` to build and start the isolated local
 staging environment. See [local staging](docs/local-staging.md) for checks,
 stopping the services and data persistence.
+
+## Continuous integration
+
+GitHub Actions runs application tests, PostgreSQL integration and citation
+evaluations on pushes and pull requests. The staging job builds the image,
+starts the local Compose environment, runs the end-to-end check and stops the
+services. Logs are published as workflow artifacts.
+
+The workflow uses demo data and local answer mode. Live Gemini evaluation and
+institutional sign-off remain separate release activities. Run the application
+checks locally with `npm.cmd run test:ci`. The PostgreSQL test requires a
+dedicated `TEST_DATABASE_URL`.

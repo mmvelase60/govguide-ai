@@ -16,7 +16,8 @@
     "jobs:prune": "node scripts/prune-jobs.js",
     "accept": "node scripts/acceptance.js",
     "evaluate:live": "node evaluation/live.js",
-    "release": "node scripts/release.js"
+    "release": "node scripts/release.js",
+    "test:ci": "node --test test/document-http.test.js test/document-lifecycle.test.js test/document-status.test.js test/evaluation.test.js test/live-quality.test.js test/processing.test.js test/release-record.test.js test/worker.test.js"
   },
   "engines": {
     "node": ">=22.13.0"
