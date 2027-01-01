@@ -1,0 +1,9 @@
+.git
+node_modules
+.env
+.env.*
+.staging.env
+data/*
+!data/knowledge.js
+*.log
+live-*.json

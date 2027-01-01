@@ -8,3 +8,5 @@ data/accounts.json
 data/governance.json
 data/uploads.json
 *.traineddata
+
+.staging.env

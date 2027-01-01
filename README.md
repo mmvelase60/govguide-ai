@@ -188,3 +188,9 @@ The gates are policy, operations, model and institution. The latest decision
 for each gate determines the result. The check fails until all four are
 approved. These records are administrative attestations. The organisation
 must establish reviewer authority and retain the original approval evidence.
+
+## Local staging
+
+Use `.\scripts\staging.ps1 up` to build and start the isolated local
+staging environment. See [local staging](docs/local-staging.md) for checks,
+stopping the services and data persistence.
