@@ -331,11 +331,11 @@ $("#tHC").onclick=e=>{hc=!hc;e.target.setAttribute("aria-pressed",hc);hc?documen
 $("#themeToggle").onclick=()=>setTheme(theme==="dark"?"light":"dark");
 
 function render(){
- $("#side").innerHTML=`<button data-v="dash" aria-current="${view==="dash"}">Knowledge library</button><button data-v="chat" aria-current="${view==="chat"}">Ask GovGuide</button><h3>Categories</h3>`+
+ $("#side").innerHTML=`<button data-v="dash" aria-current="${view==="dash"}">Knowledge library</button><button data-v="chat" aria-current="${view==="chat"}">Ask GovGuide</button><button data-v="operations" aria-current="${view==="operations"}">Review & operations</button><h3>Categories</h3>`+
   CATS.map(c=>`<button data-c="${c}" aria-current="${view==="dash"&&cat===c}"><span>${c}</span><span>${c==="All"?DOCS.length:DOCS.filter(d=>d.cat===c).length}</span></button>`).join("");
  document.querySelectorAll("#side [data-v]").forEach(b=>b.onclick=()=>{view=b.dataset.v;render()});
  document.querySelectorAll("#side [data-c]").forEach(b=>b.onclick=()=>{view="dash";cat=b.dataset.c;render()});
- view==="dash"?dash():chat();
+ if(view==="dash")dash();else if(view==="operations")renderOperations();else chat();
 }
 
 function dash(){
@@ -350,7 +350,7 @@ function dash(){
     <label>File (PDF, Word, text, or scanned image)<input id="upFile" type="file" accept=".pdf,.docx,.txt,.md,.png,.jpg,.jpeg,.tif,.tiff" required></label>
     <label>Title (optional)<input id="upTitle" placeholder="Defaults to filename"></label>
     <label>Category<select id="upCat">${CATS.filter(c=>c!=="All").map(c=>`<option>${c}</option>`).join("")}</select></label>
-    <label>Status<select id="upSt"><option value="rev">Under review (verify)</option><option value="cur">Current (verified)</option><option value="dra">Draft</option><option value="sup">Superseded</option></select></label>
+    <label>Status<select id="upSt"><option value="rev">Under review</option></select></label>
     <label>Clearance level<select id="upCls">${lvlOpts}</select></label>
     <label>Version<input id="upVer" required placeholder="e.g. 1.0"></label>
     <label>Repository<select id="upRepo"><option>Departmental DMS</option><option>SharePoint</option></select></label>
@@ -369,7 +369,7 @@ function dash(){
       <label>Version<input id="webVer" required placeholder="e.g. 1.0"></label>
       <label>Owner<input id="webOwner" value="${E(U.unit)}"></label>
       <label>Document date<input id="webDate" type="date"></label>
-      <label>Status<select id="webSt"><option value="rev">Under review (verify)</option><option value="cur">Current (verified)</option><option value="dra">Draft</option><option value="sup">Superseded</option></select></label>
+      <label>Status<select id="webSt"><option value="rev">Under review</option></select></label>
       <label>Clearance level<select id="webCls">${lvlOpts}</select></label>
     </div>
     <div id="webErr"></div>
@@ -397,9 +397,10 @@ function dash(){
    fd.append("owner",$("#upOwner").value.trim());
    fd.append("date",$("#upDate").value);
    try{
-    const r=await fetch("/api/upload",{method:"POST",body:fd});
-    const res=await r.json();
+    const r=await fetch("/api/upload?background=1",{method:"POST",body:fd});
+    let res=await r.json();
     if(!r.ok)throw new Error(res.error||"Upload failed.");
+    if(res.jobId)res=await waitForDocumentJob(res.jobId,btn);
     showUpload=false;
     await fetchDocs();
     await checkHealth();
@@ -577,6 +578,67 @@ function openDoc(id){
 }
 function closeDrawer(){const d=$("#drawer");d.classList.remove("open");d.setAttribute("aria-hidden","true")}
 document.addEventListener("keydown",e=>{if(e.key==="Escape"){closeDrawer();toggleProfile(false)}});
+async function waitForDocumentJob(id, button) {
+ const deadline=Date.now()+20*60_000;
+ while(Date.now()<deadline) {
+  await new Promise(resolve=>setTimeout(resolve,1500));
+  const response=await fetch("/api/jobs/"+encodeURIComponent(id));
+  const job=await response.json();
+  if(!response.ok)throw new Error(job.error||"Could not check processing status.");
+  if(job.state==="completed")return job.result;
+  if(job.state==="failed")throw new Error(job.error);
+  button.textContent=job.state==="queued"?"Waiting in queue…":"Processing document…";
+ }
+ throw new Error("Processing is taking longer than expected. Check the library before uploading again.");
+}
+
+async function renderOperations() {
+ const main=$("#main");
+ const pending=DOCS.filter(d=>d.uploaded&&d.st==="rev"&&allowed(d));
+ main.innerHTML='<h1>Review & operations</h1><p>Loading processing statistics…</p>';
+ try {
+  const response=await fetch("/api/operations");
+  const data=await response.json();
+  if(!response.ok)throw new Error(data.error||"Statistics unavailable.");
+  if(view!=="operations")return;
+  const r=data.requests,p=data.processing;
+  main.innerHTML=`<h1>Review & operations</h1>
+   <p>Statistics since this server started.</p>
+   <div class="stats"><span>${r.requests} requests</span><span>${r.serverErrors} server errors</span>
+   <span>${r.averageRequestMs} ms average request</span></div>
+   <h2>Document processing</h2><div class="stats"><span>${p.queued} queued</span>
+   <span>${p.running} running</span>${p.activeWorkers!==undefined?`<span>${p.activeWorkers} active workers</span>`:""}<span>${p.completed} completed</span>
+   <span>${p.failed} failed</span><span>${p.averageProcessingMs} ms average processing</span></div>
+   <button class="btn ghost sm" id="refreshOps">Refresh statistics</button>
+   <h2>Documents awaiting review</h2>
+   ${pending.length?pending.map(d=>`<form class="upbox reviewForm" data-id="${E(d.id)}">
+    <b>${E(d.title)}</b><p>Version ${E(d.ver)} · Owner ${E(d.owner)}</p>
+    <button type="button" class="btn ghost sm" data-open="${E(d.id)}">Read document</button>
+    <label>Decision reason<input name="reason" required maxlength="1000"></label>
+    <button class="btn sm" name="decision" value="approve">Approve</button>
+    <button class="btn ghost sm" name="decision" value="reject">Reject</button>
+   </form>`).join(""):"<p>No uploaded documents awaiting review.</p>"}`;
+  $("#refreshOps").onclick=async()=>{await fetchDocs();renderOperations()};
+  main.querySelectorAll("[data-open]").forEach(b=>b.onclick=()=>openDoc(b.dataset.open));
+  main.querySelectorAll(".reviewForm").forEach(form=>form.onsubmit=async event=>{
+   event.preventDefault();
+   const decision=event.submitter?.value;
+   if(!decision)return;
+   const buttons=[...form.querySelectorAll("button")];
+   buttons.forEach(b=>b.disabled=true);
+   try {
+    const response=await fetch("/api/documents/"+encodeURIComponent(form.dataset.id)+"/review",{
+     method:"POST",headers:{"Content-Type":"application/json"},
+     body:JSON.stringify({decision,reason:form.elements.reason.value})
+    });
+    const result=await response.json();
+    if(!response.ok)throw new Error(result.error||"Review failed.");
+    await fetchDocs();renderProfile();renderOperations();toast("Review recorded.");
+   }catch(error){toast(error.message);buttons.forEach(b=>b.disabled=false)}
+  });
+ }catch(error){if(view==="operations")main.innerHTML=`<h1>Review & operations</h1><p>${E(error.message)}</p>`}
+}
+
 </script>
 </body>
 </html>

@@ -1,0 +1,30 @@
+{
+  "generatedAt": "2027-01-01T14:54:52.213Z",
+  "passed": 1,
+  "total": 1,
+  "results": [
+    {
+      "question": "What is the overtime pay rate?",
+      "durationMs": 94590,
+      "passed": true,
+      "expectedFound": true,
+      "unknown": false,
+      "sources": [
+        {
+          "id": "bcea",
+          "section": "Section 10 — Overtime",
+          "version": "As amended",
+          "status": "cur"
+        },
+        {
+          "id": "ot24",
+          "section": "Clause 4 — Monthly limits and compensation",
+          "version": "2.0",
+          "status": "cur"
+        }
+      ],
+      "answer": "An employer must pay an employee at least one and one-half times (1.5x) the employee's wage for overtime worked, or by agreement grant paid time off. [Basic Conditions of Employment Act 75 of 1997 — Section 10 — Overtime, vAs amended]\n\nPayment for overtime is at 1.5x basic rate or 2x on Sundays and public holidays unless commuted time off is agreed. [Overtime Administration Circular 2 of 2024 — Clause 4 — Monthly limits and compensation, v2.0]",
+      "model": "gemini-3.5-flash-lite"
+    }
+  ]
+}

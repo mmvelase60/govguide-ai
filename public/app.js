@@ -436,7 +436,7 @@ function dash() {
               <label>File (.pdf, .docx, .txt, .md)<input id="upFile" type="file" accept=".pdf,.docx,.txt,.md" required></label>
               <label>Title (optional)<input id="upTitle" placeholder="Defaults to filename"></label>
               <label>Category<select id="upCat">${CATS.filter((c) => c !== "All").map((c) => `<option>${E(c)}</option>`).join("")}</select></label>
-              <label>Status<select id="upSt"><option value="cur">Current</option><option value="dra">Draft</option><option value="rev">Under review</option><option value="sup">Superseded</option></select></label>
+              <label>Status<select id="upSt"><option value="rev">Under review</option></select></label>
               <label>Clearance level<select id="upCls">${lvlOpts}</select></label>
               <label>Version<input id="upVer" value="1.0"></label>
               <label>Parent legislation (optional)<select id="upParent">${parentOpts}</select></label>

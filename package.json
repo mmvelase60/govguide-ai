@@ -6,7 +6,17 @@
   "type": "module",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test"
+    "test": "node --test",
+    "evaluate": "node evaluation/run.js",
+    "review": "node scripts/review.js",
+    "migrate:documents": "node scripts/migrate-documents.js",
+    "review:list": "node scripts/review-list.js",
+    "worker": "node scripts/worker.js",
+    "db:migrate": "node scripts/db-migrate.js",
+    "jobs:prune": "node scripts/prune-jobs.js",
+    "accept": "node scripts/acceptance.js",
+    "evaluate:live": "node evaluation/live.js",
+    "release": "node scripts/release.js"
   },
   "engines": {
     "node": ">=22.13.0"
@@ -19,6 +29,7 @@
     "multer": "^1.4.5-lts.1",
     "pdf-parse": "^1.1.1",
     "pdf-to-img": "^7.0.2",
+    "pg": "^8.23.1",
     "tesseract.js": "^7.0.0"
   }
 }

@@ -34,3 +34,157 @@ The included demo employee account is `thandi.mokoena@labour.gov.za`, employee n
 - OCR runs on the server. On first OCR use, Tesseract.js downloads its English language model into the ignored `data/.ocr-cache/` directory unless `TESSDATA_PATH` points to a locally provisioned model directory. The document itself is not sent to the model host.
 - Web ingestion is intentionally restricted to the listed government domains; it is not a general-purpose URL fetcher. Verify source metadata and currentness before relying on ingested material.
 - This is a hackathon prototype, not legal advice or an authoritative interpretation of legislation. Verify cited source documents and consult the responsible policy owner.
+
+## Document storage and review
+
+Local JSON remains the default for demonstrations. Set `DATABASE_URL` in
+`.env` to use PostgreSQL for uploaded documents. The application creates the
+`govguide_documents` table on first use. Bundled example documents remain in
+the codebase. To copy existing uploads into the database, run
+`npm.cmd run migrate:documents`. Existing document IDs are skipped.
+
+New uploads and web submissions enter the under-review state. After a policy
+owner has checked the source, an operator can record a decision using the
+command below. The decision, reviewer name, reason and timestamp are retained
+with the document.
+
+```powershell
+npm.cmd run review -- DOCUMENT_ID approve "Reviewer name" "Verified against source"
+npm.cmd run review -- DOCUMENT_ID reject "Reviewer name" "Revision required"
+```
+
+Approval marks the uploaded version current. Rejection marks it draft.
+Only uploaded documents under review can receive a decision. The command is
+an operator-driven prototype and does not verify reviewer identity or provide
+an in-app approval queue. Draft and under-review material can still appear in
+answers with status warnings. The bundled examples are maintained in
+`data/knowledge.js`.
+
+## Answer evaluation
+
+Run `npm.cmd run evaluate` to check expected citations and abstention against
+the bundled demonstration corpus. Add cases in `evaluation/cases.js`.
+`npm.cmd test` also includes the evaluation and document lifecycle checks.
+The evaluation currently exercises the local response mode. It does not
+measure live Gemini output or establish legal correctness.
+
+### Current-source selection
+
+Ordinary questions use current documents. Questions explicitly mentioning
+drafts, proposals or material under review can include those records with
+status labels. Historical questions mentioning older versions or a year can
+include superseded records. This selection relies on the recorded status and
+question wording. Policy owners must still verify effective dates and source
+accuracy.
+
+Use `npm.cmd run review:list` to see uploaded documents awaiting a decision.
+Add `-- --json` for machine-readable output. Review decisions compare the
+document with the version originally read and reject stale updates. PostgreSQL
+performs this comparison atomically. Local JSON mode remains intended for a
+single-machine demonstration.
+
+The evaluation now checks 12 examples across Labour and Treasury, including
+citation order, duplicate citations, version matching, status and abstention.
+Live model quality and real policy accuracy require separate evaluation.
+
+## Processing and operations dashboard
+
+Open **Review & operations** in the application to see pending uploaded
+documents, record approval or rejection with a reason, and view server request
+and processing statistics. Decisions are recorded under the signed-in user's
+name. The prototype does not establish a formal policy-owner approval process.
+
+File uploads from the main interface use a background queue. The interface
+polls for completion and adds the document to the library after processing.
+The existing synchronous upload endpoint remains available. Government web
+ingestion still runs synchronously.
+
+The queue runs inside the server process with two concurrent jobs and a limit
+of 20 pending jobs. Completed job results expire after 15 minutes. Queued work
+and statistics are lost on restart, and multiple server instances do not share
+a queue or metrics. A durable shared worker system and external monitoring
+remain necessary for a multi-instance deployment.
+
+The dashboard's request and processing statistics are cumulative for the
+current process. Average times can hide slow individual requests. The page
+can be refreshed manually.
+
+## Deployment and operations
+
+A PostgreSQL-backed installation is required when `NODE_ENV=production`.
+Set `DATABASE_URL` for the application and worker to the same database.
+Run `npm.cmd run db:migrate` to create the document and job tables before
+starting the services. Existing JSON uploads can be copied with
+`npm.cmd run migrate:documents`.
+
+The application starts a worker by default when PostgreSQL is configured.
+For a separate worker process, set `JOB_WORKER=external` on the web process
+and run `npm.cmd run worker` separately. Each worker processes one job at a
+time. Additional workers can share the database. Production file uploads are
+queued automatically.
+
+- `GET /api/live` reports that the web process is responding.
+- `GET /api/ready` checks storage and, with PostgreSQL, requires a recent worker
+  heartbeat. A worker is considered active for 90 seconds after its last pulse.
+- Jobs retry up to three times. Processing leases expire after 120 seconds and
+  allow another worker to recover interrupted work.
+- The queue accepts up to 100 pending or running jobs. Full queues return 503.
+- File contents are stored in the job record until completion or final failure,
+  then removed from that record. Finished job records can be removed with
+  `npm.cmd run jobs:prune`, which deletes records older than seven days.
+- Run `npm.cmd test` for automated tests. To exercise the PostgreSQL integration
+  test, set `TEST_DATABASE_URL` to a dedicated, empty test database. The test
+  claims jobs, so never point it at a shared or live database.
+
+### Deployment acceptance
+
+Before serving real government work, the deploying organisation must establish
+its approved identity and policy-owner review process, validate source accuracy,
+and decide its data handling and retention requirements. The included employee
+registry and reviewer workflow are demonstration mechanisms. The local
+monitoring dashboard is process-local for HTTP metrics. Live database recovery,
+backup restoration, model quality and operational procedures require validation
+in the target environment.
+
+For repeatable release checks, run `npm.cmd run accept -- --production` against
+the running deployment. Set `GOVGUIDE_BASE_URL` to change the default local
+address. The command checks liveness, readiness, PostgreSQL selection and local
+answer evaluations. The policy-owner and operational sign-off process is in
+`docs/release-acceptance.md`.
+
+## Live model evaluation and release decisions
+
+The live evaluation uses the bundled demonstration corpus and the same prompt
+and citation validation as the chat application. It sends the example passages
+to the configured Gemini service. Run it only when that use is approved.
+
+```powershell
+npm.cmd run evaluate:live -- --limit 3
+npm.cmd run evaluate:live -- --report live-evaluation.json
+```
+
+The command requires `GEMINI_API_KEY` and returns a failure if the key is
+missing or a case fails. Reports include model names, answers, citations and
+timings. Automatic checks assess expected citations and abstention. A policy
+owner must review the meaning and accuracy of each answer. The bundled cases
+are demonstration examples.
+
+Create a release record and inspect its pending decisions.
+
+```powershell
+npm.cmd run release -- init v1.0.0
+npm.cmd run release -- status v1.0.0
+```
+
+An authorised owner can record a decision with a reference to the actual
+approval evidence.
+
+```powershell
+npm.cmd run release -- record v1.0.0 policy approve "Reviewer name" "Approval record reference"
+npm.cmd run release -- check v1.0.0
+```
+
+The gates are policy, operations, model and institution. The latest decision
+for each gate determines the result. The check fails until all four are
+approved. These records are administrative attestations. The organisation
+must establish reviewer authority and retain the original approval evidence.

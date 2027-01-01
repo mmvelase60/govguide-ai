@@ -6,6 +6,12 @@ import express from "express";
 import multer from "multer";
 import { GoogleGenAI, Type } from "@google/genai";
 import { DOCS } from "./data/knowledge.js";
+import { createDocumentStore } from "./lib/document-store.js";
+import { createJobQueue } from "./lib/job-queue.js";
+import { createDurableQueue, startQueueWorker } from "./lib/durable-queue.js";
+import { createRequestMetrics } from "./lib/request-metrics.js";
+import { reviewDocument } from "./lib/document-review.js";
+import { randomUUID } from "node:crypto";
 import { extractTextFromFile, splitIntoSections } from "./lib/parser.js";
 import {
   retrieveEvidence,
@@ -146,8 +152,11 @@ function saveUploadedDocs(list) {
   fs.writeFileSync(UPLOADS_FILE, JSON.stringify(list, null, 2), "utf8");
 }
 
-function getAllDocs() {
-  return [...DOCS, ...loadUploadedDocs()].map((doc) => ({
+const documentStore = createDocumentStore({ connectionString: process.env.DATABASE_URL, loadLocal: loadUploadedDocs, saveLocal: saveUploadedDocs });
+const asyncRoute = handler => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
+
+async function getAllDocs() {
+  return [...DOCS, ...await documentStore.list()].map((doc) => ({
     ...doc,
     repository: doc.repository || (
       /gov\.za|treasury\.gov\.za/i.test(doc.src || "")
@@ -194,7 +203,7 @@ function documentMetadata(user, body, defaults = {}) {
   if (!Number.isInteger(requestedClass) || requestedClass < 1 || requestedClass > user.lvl) {
     throw Object.assign(new Error("You cannot assign a classification above your verified clearance."), { status: 403 });
   }
-  const status = body.st || defaults.st;
+  const status = "rev"; // New submissions require a review decision.
   if (!allowedStatuses.includes(status)) {
     throw Object.assign(new Error("Choose a valid document status."), { status: 400 });
   }
@@ -219,377 +228,9 @@ function isFollowUpQuestion(question) {
     /\b(it|they|them|this|that|these|those|there|above|same)\b/.test(text);
 }
 
-function persistUploadedDoc(doc) {
-  const existing = loadUploadedDocs();
-  existing.push(doc);
-  saveUploadedDocs(existing);
-}
+async function persistUploadedDoc(doc) { await documentStore.insert(doc); }
 
-export function createCitedAnswer(parsed, evidenceHits) {
-  const evidence = new Map(
-    evidenceHits.map((hit) => [`${hit.doc.id}\u0000${hit.sec}`, hit])
-  );
-  const claims = Array.isArray(parsed.claims) ? parsed.claims : [];
-  const citedHits = new Map();
-  const cleanClaims = [];
-  for (const claim of claims) {
-    if (typeof claim?.text !== "string" || !claim.text.trim() || !Array.isArray(claim.citations) || !claim.citations.length) {
-      return null;
-    }
-    const citations = [];
-    for (const citation of claim.citations) {
-      const hit = citation && evidence.get(`${citation.id}\u0000${citation.section}`);
-      if (!hit) return null;
-      citedHits.set(`${hit.doc.id}\u0000${hit.sec}`, hit);
-      citations.push(hit);
-    }
-    cleanClaims.push({ text: claim.text.trim(), citations });
-  }
-  if (!parsed.unknown && !cleanClaims.length) return null;
-
-  const sources = [...citedHits.values()].map(({ doc, sec }) => ({
-    id: doc.id,
-    title: doc.title,
-    section: sec,
-    version: doc.ver,
-    status: doc.st,
-    replacementId: doc.rep || null,
-    url: doc.url || null,
-    repository: doc.repository || doc.src
-  }));
-  const sourceByKey = new Map(sources.map((source) => [`${source.id}\u0000${source.section}`, source]));
-  let answer = cleanClaims
-    .map((claim) => {
-      const refs = claim.citations.map((hit) => {
-        const source = sourceByKey.get(`${hit.doc.id}\u0000${hit.sec}`);
-        return `[${source.title} — ${source.section}, v${source.version}]`;
-      });
-      return `${claim.text} ${refs.join(" ")}`;
-    })
-    .join("\n\n");
-  const statusWarnings = [];
-  for (const source of sources) {
-    if (source.status === "sup") {
-      const replacement = source.replacementId
-        ? evidenceHits.find((hit) => hit.doc.id === source.replacementId)?.doc
-        : null;
-      statusWarnings.push(
-        replacement
-          ? `WARNING: ${source.title} v${source.version} is superseded. Do not rely on it; use ${replacement.title} v${replacement.ver}.`
-          : `WARNING: ${source.title} v${source.version} is superseded. Do not rely on it.`
-      );
-    } else if (source.status === "dra") {
-      statusWarnings.push(`WARNING: ${source.title} v${source.version} is a draft and is not approved or in force.`);
-    } else if (source.status === "rev") {
-      statusWarnings.push(`WARNING: ${source.title} v${source.version} is under review; confirm with its owner before relying on it.`);
-    }
-  }
-  if (statusWarnings.length) answer = `${[...new Set(statusWarnings)].join("\n\n")}\n\n${answer}`;
-  return {
-    answer: parsed.unknown && !answer ? "The available passages do not contain enough information to answer this." : answer,
-    unknown: Boolean(parsed.unknown),
-    referral: parsed.unknown ? parsed.referral || null : null,
-    sources
-  };
-}
-
-const app = express();
-app.use(express.json({ limit: "1mb" }));
-app.use(express.static(path.join(__dirname, "public")));
-
-const upload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: 10 * 1024 * 1024 }
-});
-const authRateLimit = createRateLimiter({ windowMs: 15 * 60_000, max: 12 });
-const chatRateLimit = createRateLimiter({ windowMs: 60_000, max: 30 });
-const uploadRateLimit = createRateLimiter({ windowMs: 60_000, max: 8 });
-
-app.post("/api/auth/login", authRateLimit, (req, res) => {
-  const result = authenticateEmployee(req.body?.email, req.body?.employeeNumber, req.body?.password);
-  if (!result.ok) {
-    return res.status(result.status).json({ error: result.error, code: result.code });
-  }
-  setSessionCookie(res, createSessionToken(result.user));
-  res.json({ user: result.user });
-});
-
-app.post("/api/auth/register", authRateLimit, (req, res) => {
-  const result = registerEmployee(req.body?.email, req.body?.employeeNumber, req.body?.password);
-  if (!result.ok) {
-    return res.status(result.status).json({ error: result.error, code: result.code });
-  }
-  setSessionCookie(res, createSessionToken(result.user));
-  res.status(201).json({ user: result.user });
-});
-
-app.get("/api/auth/session", (req, res) => {
-  const user = extractSessionUser(req);
-  res.json({ user: user || null });
-});
-
-app.post("/api/auth/logout", (_req, res) => {
-  clearSessionCookie(res);
-  res.json({ ok: true });
-});
-
-function requireSession(req, res, next) {
-  const user = extractSessionUser(req);
-  if (!user) return res.status(401).json({ error: "Sign in to continue." });
-  req.user = user;
-  next();
-}
-
-app.get("/api/health", (_req, res) => {
-  const keyConfigured = Boolean((process.env.GEMINI_API_KEY || "").trim());
-  const uploaded = loadUploadedDocs();
-  res.json({
-    ok: true,
-    geminiConfigured: keyConfigured,
-    mode: keyConfigured ? "gemini" : "local-fallback",
-    model: MODEL,
-    fallbackModel: FALLBACK_MODEL,
-    knowledgeDocuments: DOCS.length + uploaded.length,
-    builtInDocuments: DOCS.length,
-    uploadedDocuments: uploaded.length
-  });
-});
-
-app.get("/api/docs", requireSession, (req, res) => {
-  const user = req.user;
-  const deptDocs = getAllDocs()
-    .filter((d) => d.dept === user.dept)
-    .map((d) => sanitizeDocForUser(user, d));
-  res.json({ docs: deptDocs });
-});
-
-app.post("/api/upload", requireSession, uploadRateLimit, upload.single("file"), async (req, res) => {
-  try {
-    const user = req.user;
-    if (!req.file) {
-      return res.status(400).json({ error: "Choose a .pdf, .docx, .txt, or .md file to upload." });
-    }
-
-    const metadata = documentMetadata(user, req.body, {
-      title: req.file.originalname.replace(/\.[^.]+$/, ""),
-      st: "rev"
-    });
-    const repository = ["Departmental DMS", "SharePoint"].includes(req.body.repository)
-      ? req.body.repository
-      : "Departmental DMS";
-
-    const text = await extractTextFromFile(
-      req.file.buffer,
-      req.file.originalname,
-      req.file.mimetype
-    );
-    if (!text) {
-      return res.status(400).json({ error: "No readable text could be extracted from that file." });
-    }
-
-    const redacted = redactPII(text);
-    const sections = splitIntoSections(redacted.text);
-    const newDoc = {
-      id: `up-${Date.now()}`,
-      dept: user.dept,
-      ...metadata,
-      src: `Uploaded file: ${req.file.originalname}`,
-      repository,
-      ingestedAt: new Date().toISOString(),
-      sum: redacted.text.slice(0, 220).replace(/\s+/g, " ") + (redacted.text.length > 220 ? "..." : ""),
-      sections,
-      redactedPIICount: redacted.redactedCount,
-      uploaded: true
-    };
-
-    persistUploadedDoc(newDoc);
-    logAuditEvent({
-      actor: user,
-      action: "DOCUMENT_UPLOADED",
-      targetId: newDoc.id,
-      details: `Indexed "${newDoc.title}" from ${newDoc.repository}`
-    });
-
-    res.status(201).json({
-      doc: sanitizeDocForUser(user, newDoc),
-      sectionCount: sections.length,
-      piiRedactedCount: newDoc.redactedPIICount
-    });
-  } catch (err) {
-    res.status(err.status || 400).json({ error: err.message || "Could not process uploaded file." });
-  }
-});
-
-app.post("/api/ingest/web", requireSession, uploadRateLimit, async (req, res) => {
-  try {
-    const user = req.user;
-    const inputUrl = new URL(String(req.body?.url || ""));
-    const approvedHosts = new Set(["www.gov.za", "gov.za", "www.treasury.gov.za", "treasury.gov.za"]);
-    if (
-      inputUrl.protocol !== "https:" ||
-      inputUrl.username ||
-      inputUrl.password ||
-      inputUrl.port ||
-      !approvedHosts.has(inputUrl.hostname.toLowerCase())
-    ) {
-      return res.status(400).json({ error: "Only HTTPS sources on gov.za or treasury.gov.za can be ingested." });
-    }
-
-    const response = await fetch(inputUrl, {
-      redirect: "error",
-      signal: AbortSignal.timeout(12000),
-      headers: { Accept: "text/html, application/pdf, text/plain;q=0.9" }
-    });
-    if (!response.ok) {
-      return res.status(502).json({ error: `Source returned HTTP ${response.status}.` });
-    }
-    const contentType = (response.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
-    if (!["text/html", "text/plain", "application/pdf"].includes(contentType)) {
-      return res.status(415).json({ error: "The source must be a public HTML, text, or PDF document." });
-    }
-    const maxBytes = 5 * 1024 * 1024;
-    const reader = response.body.getReader();
-    const chunks = [];
-    let totalBytes = 0;
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      totalBytes += value.byteLength;
-      if (totalBytes > maxBytes) {
-        await reader.cancel();
-        return res.status(413).json({ error: "Web documents must be 5 MB or smaller." });
-      }
-      chunks.push(Buffer.from(value));
-    }
-    const buffer = Buffer.concat(chunks);
-    let titleFromPage = "";
-    let text;
-    if (contentType === "application/pdf") {
-      text = await extractTextFromFile(buffer, "web-source.pdf", contentType);
-    } else if (contentType === "text/html") {
-      const parsed = htmlToText(buffer.toString("utf8"));
-      titleFromPage = parsed.title;
-      text = parsed.text;
-    } else {
-      text = buffer.toString("utf8").trim();
-    }
-    if (!text) {
-      return res.status(400).json({ error: "No readable text could be extracted from that web source." });
-    }
-
-    const metadata = documentMetadata(user, req.body, { title: titleFromPage, st: "rev" });
-    if (!metadata.title || !metadata.ver) {
-      return res.status(400).json({ error: "Provide a document title and version before ingesting the source." });
-    }
-    const redacted = redactPII(text);
-    const doc = {
-      id: `web-${Date.now()}`,
-      dept: user.dept,
-      ...metadata,
-      src: `Official web source: ${inputUrl.hostname}`,
-      repository: "Government web",
-      url: inputUrl.href,
-      ingestedAt: new Date().toISOString(),
-      sum: redacted.text.slice(0, 220).replace(/\s+/g, " ") + (redacted.text.length > 220 ? "..." : ""),
-      sections: splitIntoSections(redacted.text),
-      redactedPIICount: redacted.redactedCount,
-      uploaded: true
-    };
-    persistUploadedDoc(doc);
-    logAuditEvent({
-      actor: user,
-      action: "DOCUMENT_WEB_INGESTED",
-      targetId: doc.id,
-      details: `Indexed "${doc.title}" from Government web`
-    });
-    res.status(201).json({
-      doc: sanitizeDocForUser(user, doc),
-      sectionCount: doc.sections.length,
-      piiRedactedCount: doc.redactedPIICount
-    });
-  } catch (err) {
-    if (err.name === "TimeoutError" || err.name === "AbortError") {
-      return res.status(504).json({ error: "The official source took too long to respond." });
-    }
-    res.status(err.status || 400).json({ error: err.message || "Could not ingest the web source." });
-  }
-});
-
-app.delete("/api/upload/:id", requireSession, (req, res) => {
-  const user = req.user;
-  const existing = loadUploadedDocs();
-  const target = existing.find((d) => d.id === req.params.id && d.dept === user.dept);
-  if (!target) {
-    return res.status(404).json({ error: "Uploaded document not found in your department." });
-  }
-  if (target.cls > user.lvl) {
-    return res.status(403).json({ error: "Insufficient clearance to remove this document." });
-  }
-  saveUploadedDocs(existing.filter((d) => d.id !== req.params.id));
-  logAuditEvent({
-    actor: user,
-    action: "DOCUMENT_REMOVED",
-    targetId: target.id,
-    details: `Removed "${target.title}" from ${target.repository || "the document repository"}`
-  });
-  res.json({ ok: true });
-});
-
-app.post("/api/chat", requireSession, chatRateLimit, async (req, res) => {
-  try {
-    const question = String(req.body?.question || "").trim();
-    const history = Array.isArray(req.body?.history) ? req.body.history : [];
-    const user = req.user;
-    if (!question) {
-      return res.status(400).json({ error: "Please enter a question." });
-    }
-    if (question.length > 2000) {
-      return res.status(400).json({ error: "Questions must be 2,000 characters or fewer." });
-    }
-
-    const allDocs = getAllDocs();
-    const safeQuestion = redactPII(question).text;
-    const recentQuestions = history
-      .filter((m) => m && m.role === "user" && typeof m.text === "string")
-      .slice(-4)
-      .map((m) => redactPII(m.text.slice(0, 500)).text)
-      .join("\n");
-    let retrieval = retrieveEvidence(user, allDocs, safeQuestion, 7);
-    if (!retrieval.hits.length && recentQuestions && isFollowUpQuestion(safeQuestion)) {
-      retrieval = retrieveEvidence(user, allDocs, `${recentQuestions}\n${safeQuestion}`, 7);
-    }
-    logAuditEvent({
-      actor: user,
-      action: "QUERY_EXECUTED",
-      details: "Question submitted to authorised corpus"
-    });
-    const ai = getGeminiClient();
-
-    if (!ai) {
-      if (!retrieval.hits.length) {
-        recordKnowledgeGap({
-          actor: user,
-          department: user.dept,
-          question: safeQuestion,
-          topScore: 0
-        });
-      }
-      return res.json(buildLocalFallbackResponse(user, retrieval, allDocs));
-    }
-
-    // If the user asked specifically about a document above their clearance and nothing else matches
-    if (retrieval.restrictedMatch && retrieval.hits.length === 0) {
-      return res.json({
-        answer:
-          `A potentially relevant record is above your verified access level (${user.lvlName}), ` +
-          `so its title and contents cannot be disclosed. Ask your departmental information owner about access.`,
-        sources: [],
-        unknown: true,
-        referral: "Your departmental information owner",
-        mode: "gemini"
-      });
-    }
-
+export function buildGeminiParams(user, allDocs, retrieval, history, safeQuestion) {
     const authorisedSummaryList = allDocs
       .filter((d) => d.dept === user.dept && d.cls <= user.lvl)
       .map(
@@ -686,6 +327,414 @@ ${safeQuestion}`;
       }
     };
 
+    return params;
+}
+
+export function createCitedAnswer(parsed, evidenceHits) {
+  const evidence = new Map(
+    evidenceHits.map((hit) => [`${hit.doc.id}\u0000${hit.sec}`, hit])
+  );
+  const claims = Array.isArray(parsed.claims) ? parsed.claims : [];
+  const citedHits = new Map();
+  const cleanClaims = [];
+  for (const claim of claims) {
+    if (typeof claim?.text !== "string" || !claim.text.trim() || !Array.isArray(claim.citations) || !claim.citations.length) {
+      return null;
+    }
+    const citations = [];
+    for (const citation of claim.citations) {
+      const hit = citation && evidence.get(`${citation.id}\u0000${citation.section}`);
+      if (!hit) return null;
+      citedHits.set(`${hit.doc.id}\u0000${hit.sec}`, hit);
+      citations.push(hit);
+    }
+    cleanClaims.push({ text: claim.text.trim(), citations });
+  }
+  if (!parsed.unknown && !cleanClaims.length) return null;
+
+  const sources = [...citedHits.values()].map(({ doc, sec }) => ({
+    id: doc.id,
+    title: doc.title,
+    section: sec,
+    version: doc.ver,
+    status: doc.st,
+    replacementId: doc.rep || null,
+    url: doc.url || null,
+    repository: doc.repository || doc.src
+  }));
+  const sourceByKey = new Map(sources.map((source) => [`${source.id}\u0000${source.section}`, source]));
+  let answer = cleanClaims
+    .map((claim) => {
+      const refs = claim.citations.map((hit) => {
+        const source = sourceByKey.get(`${hit.doc.id}\u0000${hit.sec}`);
+        return `[${source.title} — ${source.section}, v${source.version}]`;
+      });
+      return `${claim.text} ${refs.join(" ")}`;
+    })
+    .join("\n\n");
+  const statusWarnings = [];
+  for (const source of sources) {
+    if (source.status === "sup") {
+      const replacement = source.replacementId
+        ? evidenceHits.find((hit) => hit.doc.id === source.replacementId)?.doc
+        : null;
+      statusWarnings.push(
+        replacement
+          ? `WARNING: ${source.title} v${source.version} is superseded. Do not rely on it; use ${replacement.title} v${replacement.ver}.`
+          : `WARNING: ${source.title} v${source.version} is superseded. Do not rely on it.`
+      );
+    } else if (source.status === "dra") {
+      statusWarnings.push(`WARNING: ${source.title} v${source.version} is a draft and is not approved or in force.`);
+    } else if (source.status === "rev") {
+      statusWarnings.push(`WARNING: ${source.title} v${source.version} is under review; confirm with its owner before relying on it.`);
+    }
+  }
+  if (statusWarnings.length) answer = `${[...new Set(statusWarnings)].join("\n\n")}\n\n${answer}`;
+  return {
+    answer: parsed.unknown && !answer ? "The available passages do not contain enough information to answer this." : answer,
+    unknown: Boolean(parsed.unknown),
+    referral: parsed.unknown ? parsed.referral || null : null,
+    sources
+  };
+}
+
+const app = express();
+const durableJobs = process.env.DATABASE_URL ? createDurableQueue(process.env.DATABASE_URL) : null;
+const jobs = durableJobs || createJobQueue();
+const metrics = createRequestMetrics();
+app.use(metrics.middleware);
+app.use(express.json({ limit: "1mb" }));
+app.use(express.static(path.join(__dirname, "public")));
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024 }
+});
+const authRateLimit = createRateLimiter({ windowMs: 15 * 60_000, max: 12 });
+const chatRateLimit = createRateLimiter({ windowMs: 60_000, max: 30 });
+const uploadRateLimit = createRateLimiter({ windowMs: 60_000, max: 8 });
+
+app.post("/api/auth/login", authRateLimit, (req, res) => {
+  const result = authenticateEmployee(req.body?.email, req.body?.employeeNumber, req.body?.password);
+  if (!result.ok) {
+    return res.status(result.status).json({ error: result.error, code: result.code });
+  }
+  setSessionCookie(res, createSessionToken(result.user));
+  res.json({ user: result.user });
+});
+
+app.post("/api/auth/register", authRateLimit, (req, res) => {
+  const result = registerEmployee(req.body?.email, req.body?.employeeNumber, req.body?.password);
+  if (!result.ok) {
+    return res.status(result.status).json({ error: result.error, code: result.code });
+  }
+  setSessionCookie(res, createSessionToken(result.user));
+  res.status(201).json({ user: result.user });
+});
+
+app.get("/api/auth/session", (req, res) => {
+  const user = extractSessionUser(req);
+  res.json({ user: user || null });
+});
+
+app.post("/api/auth/logout", (_req, res) => {
+  clearSessionCookie(res);
+  res.json({ ok: true });
+});
+
+function requireSession(req, res, next) {
+  const user = extractSessionUser(req);
+  if (!user) return res.status(401).json({ error: "Sign in to continue." });
+  req.user = user;
+  next();
+}
+
+app.get("/api/live", (_req, res) => res.json({ alive: true }));
+
+app.get("/api/ready", asyncRoute(async (_req, res) => {
+  try {
+    await documentStore.check();
+    if (durableJobs) {
+      await durableJobs.initialize();
+      if (!(await durableJobs.activeWorkers())) return res.status(503).json({ ready: false, workerAvailable: false });
+    }
+    if (process.env.NODE_ENV === "production" && !durableJobs) {
+      return res.status(503).json({ ready: false });
+    }
+    res.json({ ready: true, storage: durableJobs ? "postgres" : "local" });
+  } catch { res.status(503).json({ ready: false }); }
+}));
+
+app.get("/api/health", asyncRoute(async (_req, res) => {
+  const keyConfigured = Boolean((process.env.GEMINI_API_KEY || "").trim());
+  const uploaded = await documentStore.list();
+  res.json({
+    ok: true,
+    geminiConfigured: keyConfigured,
+    mode: keyConfigured ? "gemini" : "local-fallback",
+    model: MODEL,
+    fallbackModel: FALLBACK_MODEL,
+    knowledgeDocuments: DOCS.length + uploaded.length,
+    builtInDocuments: DOCS.length,
+    uploadedDocuments: uploaded.length
+  });
+}));
+
+app.get("/api/docs", requireSession, asyncRoute(async (req, res) => {
+  const user = req.user;
+  const deptDocs = (await getAllDocs())
+    .filter((d) => d.dept === user.dept)
+    .map((d) => sanitizeDocForUser(user, d));
+  res.json({ docs: deptDocs });
+}));
+
+async function processUploadedFile(user, file, metadata, repository, documentId = `up-${randomUUID()}`) {
+  const existing = await documentStore.get(documentId);
+  if (existing) return { doc: sanitizeDocForUser(user, existing), sectionCount: existing.sections?.length || 0,
+    piiRedactedCount: existing.redactedPIICount || 0 };
+  const text = await extractTextFromFile(file.buffer, file.originalname, file.mimetype);
+  if (!text) throw new Error("No readable text could be extracted.");
+  const redacted = redactPII(text);
+  const sections = splitIntoSections(redacted.text);
+  if (!sections.length) throw new Error("No searchable sections could be extracted.");
+  const doc = {
+    id: documentId, dept: user.dept, ...metadata,
+    src: `Uploaded file: ${file.originalname}`, repository,
+    ingestedAt: new Date().toISOString(),
+    sum: redacted.text.slice(0, 220).replace(/\s+/g, " ") + (redacted.text.length > 220 ? "..." : ""),
+    sections, redactedPIICount: redacted.redactedCount, uploaded: true
+  };
+  await persistUploadedDoc(doc);
+  logAuditEvent({ actor: user, action: "DOCUMENT_UPLOADED", targetId: doc.id,
+    details: `Indexed "${doc.title}" from ${doc.repository}` });
+  return { doc: sanitizeDocForUser(user, doc), sectionCount: sections.length,
+    piiRedactedCount: doc.redactedPIICount };
+}
+
+app.post("/api/upload", requireSession, uploadRateLimit, upload.single("file"), async (req, res) => {
+  try {
+    const user = req.user;
+    if (!req.file) return res.status(400).json({ error: "Choose a document to upload." });
+    const metadata = documentMetadata(user, req.body, {
+      title: req.file.originalname.replace(/\.[^.]+$/, ""), st: "rev"
+    });
+    const repository = ["Departmental DMS", "SharePoint"].includes(req.body.repository)
+      ? req.body.repository : "Departmental DMS";
+    if (req.query.background === "1" || (durableJobs && process.env.NODE_ENV === "production")) {
+      const file = req.file;
+      const id = durableJobs
+        ? await durableJobs.enqueue(user.id, {
+            user: { id: user.id, name: user.name, dept: user.dept, lvl: user.lvl, lvlName: user.lvlName, unit: user.unit },
+            file: { originalname: file.originalname, mimetype: file.mimetype, content: file.buffer.toString("base64") },
+            metadata, repository
+          })
+        : jobs.enqueue(user.id, () => processUploadedFile(user, file, metadata, repository));
+      if (!id) return res.status(503).json({ error: "The processing queue is full. Try again later." });
+      return res.status(202).json({ jobId: id, state: "queued" });
+    }
+    res.status(201).json(await processUploadedFile(user, req.file, metadata, repository));
+  } catch (error) {
+    res.status(error.status || 400).json({ error: error.message || "Could not process uploaded file." });
+  }
+});
+
+app.get("/api/jobs/:id", requireSession, asyncRoute(async (req, res) => {
+  const job = await jobs.get(req.params.id, req.user.id);
+  if (!job) return res.status(404).json({ error: "Job not found or expired." });
+  res.json(job);
+}));
+
+app.get("/api/operations", requireSession, asyncRoute(async (_req, res) => {
+  res.json({ requests: metrics.snapshot(), processing: await jobs.stats() });
+}));
+
+app.post("/api/documents/:id/review", requireSession, asyncRoute(async (req, res) => {
+  const doc = (await documentStore.list()).find(item => item.id === req.params.id && item.dept === req.user.dept);
+  if (!doc || !sanitizeDocForUser(req.user, doc).allowed) {
+    return res.status(404).json({ error: "Document not found." });
+  }
+  let updated;
+  try {
+    updated = reviewDocument(doc, { decision: req.body?.decision,
+      reviewer: req.user.name, reason: String(req.body?.reason || "").slice(0, 1000) });
+  } catch (error) { return res.status(400).json({ error: error.message }); }
+  try { await documentStore.update(updated, doc); }
+  catch { return res.status(409).json({ error: "Document changed. Refresh and try again." }); }
+  res.json({ doc: sanitizeDocForUser(req.user, updated) });
+}));
+
+app.post("/api/ingest/web", requireSession, uploadRateLimit, async (req, res) => {
+  try {
+    const user = req.user;
+    const inputUrl = new URL(String(req.body?.url || ""));
+    const approvedHosts = new Set(["www.gov.za", "gov.za", "www.treasury.gov.za", "treasury.gov.za"]);
+    if (
+      inputUrl.protocol !== "https:" ||
+      inputUrl.username ||
+      inputUrl.password ||
+      inputUrl.port ||
+      !approvedHosts.has(inputUrl.hostname.toLowerCase())
+    ) {
+      return res.status(400).json({ error: "Only HTTPS sources on gov.za or treasury.gov.za can be ingested." });
+    }
+
+    const response = await fetch(inputUrl, {
+      redirect: "error",
+      signal: AbortSignal.timeout(12000),
+      headers: { Accept: "text/html, application/pdf, text/plain;q=0.9" }
+    });
+    if (!response.ok) {
+      return res.status(502).json({ error: `Source returned HTTP ${response.status}.` });
+    }
+    const contentType = (response.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+    if (!["text/html", "text/plain", "application/pdf"].includes(contentType)) {
+      return res.status(415).json({ error: "The source must be a public HTML, text, or PDF document." });
+    }
+    const maxBytes = 5 * 1024 * 1024;
+    const reader = response.body.getReader();
+    const chunks = [];
+    let totalBytes = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel();
+        return res.status(413).json({ error: "Web documents must be 5 MB or smaller." });
+      }
+      chunks.push(Buffer.from(value));
+    }
+    const buffer = Buffer.concat(chunks);
+    let titleFromPage = "";
+    let text;
+    if (contentType === "application/pdf") {
+      text = await extractTextFromFile(buffer, "web-source.pdf", contentType);
+    } else if (contentType === "text/html") {
+      const parsed = htmlToText(buffer.toString("utf8"));
+      titleFromPage = parsed.title;
+      text = parsed.text;
+    } else {
+      text = buffer.toString("utf8").trim();
+    }
+    if (!text) {
+      return res.status(400).json({ error: "No readable text could be extracted from that web source." });
+    }
+
+    const metadata = documentMetadata(user, req.body, { title: titleFromPage, st: "rev" });
+    if (!metadata.title || !metadata.ver) {
+      return res.status(400).json({ error: "Provide a document title and version before ingesting the source." });
+    }
+    const redacted = redactPII(text);
+    const doc = {
+      id: `web-${Date.now()}`,
+      dept: user.dept,
+      ...metadata,
+      src: `Official web source: ${inputUrl.hostname}`,
+      repository: "Government web",
+      url: inputUrl.href,
+      ingestedAt: new Date().toISOString(),
+      sum: redacted.text.slice(0, 220).replace(/\s+/g, " ") + (redacted.text.length > 220 ? "..." : ""),
+      sections: splitIntoSections(redacted.text),
+      redactedPIICount: redacted.redactedCount,
+      uploaded: true
+    };
+    await persistUploadedDoc(doc);
+    logAuditEvent({
+      actor: user,
+      action: "DOCUMENT_WEB_INGESTED",
+      targetId: doc.id,
+      details: `Indexed "${doc.title}" from Government web`
+    });
+    res.status(201).json({
+      doc: sanitizeDocForUser(user, doc),
+      sectionCount: doc.sections.length,
+      piiRedactedCount: doc.redactedPIICount
+    });
+  } catch (err) {
+    if (err.name === "TimeoutError" || err.name === "AbortError") {
+      return res.status(504).json({ error: "The official source took too long to respond." });
+    }
+    res.status(err.status || 400).json({ error: err.message || "Could not ingest the web source." });
+  }
+});
+
+app.delete("/api/upload/:id", requireSession, asyncRoute(async (req, res) => {
+  const user = req.user;
+  const existing = await documentStore.list();
+  const target = existing.find((d) => d.id === req.params.id && d.dept === user.dept);
+  if (!target) {
+    return res.status(404).json({ error: "Uploaded document not found in your department." });
+  }
+  if (target.cls > user.lvl) {
+    return res.status(403).json({ error: "Insufficient clearance to remove this document." });
+  }
+  await documentStore.remove(req.params.id);
+  logAuditEvent({
+    actor: user,
+    action: "DOCUMENT_REMOVED",
+    targetId: target.id,
+    details: `Removed "${target.title}" from ${target.repository || "the document repository"}`
+  });
+  res.json({ ok: true });
+}));
+
+app.post("/api/chat", requireSession, chatRateLimit, async (req, res) => {
+  try {
+    const question = String(req.body?.question || "").trim();
+    const history = Array.isArray(req.body?.history) ? req.body.history : [];
+    const user = req.user;
+    if (!question) {
+      return res.status(400).json({ error: "Please enter a question." });
+    }
+    if (question.length > 2000) {
+      return res.status(400).json({ error: "Questions must be 2,000 characters or fewer." });
+    }
+
+    const allDocs = await getAllDocs();
+    const safeQuestion = redactPII(question).text;
+    const recentQuestions = history
+      .filter((m) => m && m.role === "user" && typeof m.text === "string")
+      .slice(-4)
+      .map((m) => redactPII(m.text.slice(0, 500)).text)
+      .join("\n");
+    let retrieval = retrieveEvidence(user, allDocs, safeQuestion, 7);
+    if (!retrieval.hits.length && recentQuestions && isFollowUpQuestion(safeQuestion)) {
+      retrieval = retrieveEvidence(user, allDocs, `${recentQuestions}\n${safeQuestion}`, 7);
+    }
+    logAuditEvent({
+      actor: user,
+      action: "QUERY_EXECUTED",
+      details: "Question submitted to authorised corpus"
+    });
+    const ai = getGeminiClient();
+
+    if (!ai) {
+      if (!retrieval.hits.length) {
+        recordKnowledgeGap({
+          actor: user,
+          department: user.dept,
+          question: safeQuestion,
+          topScore: 0
+        });
+      }
+      return res.json(buildLocalFallbackResponse(user, retrieval, allDocs));
+    }
+
+    // If the user asked specifically about a document above their clearance and nothing else matches
+    if (retrieval.restrictedMatch && retrieval.hits.length === 0) {
+      return res.json({
+        answer:
+          `A potentially relevant record is above your verified access level (${user.lvlName}), ` +
+          `so its title and contents cannot be disclosed. Ask your departmental information owner about access.`,
+        sources: [],
+        unknown: true,
+        referral: "Your departmental information owner",
+        mode: "gemini"
+      });
+    }
+
+    const params = buildGeminiParams(user, allDocs, retrieval, history, safeQuestion);
+
     // Try both provider models, then serve a corpus-grounded local response.
     const generated = await generateWithFallback(ai, params);
     if (!generated.response) {
@@ -748,14 +797,14 @@ ${safeQuestion}`;
   }
 });
 
-app.post("/api/feedback", requireSession, (req, res) => {
+app.post("/api/feedback", requireSession, asyncRoute(async (req, res) => {
   const user = req.user;
   const question = String(req.body?.question || "").trim();
   if (!question || typeof req.body?.helpful !== "boolean") {
     return res.status(400).json({ error: "Provide the question and a helpful/not-helpful rating." });
   }
   const visibleIds = new Set(
-    getAllDocs()
+    (await getAllDocs())
       .filter((doc) => doc.dept === user.dept && doc.cls <= user.lvl)
       .map((doc) => doc.id)
   );
@@ -770,14 +819,41 @@ app.post("/api/feedback", requireSession, (req, res) => {
     docIds
   });
   res.status(201).json({ id: feedback.id, recorded: true });
+}));
+
+app.use((error, _req, res, _next) => {
+  console.error("Application request failed:", error.message);
+  res.status(500).json({ error: "The document service is temporarily unavailable." });
 });
+
+export function startDocumentWorker() {
+  if (!durableJobs) throw new Error("DATABASE_URL is required for the durable worker.");
+  return startQueueWorker(durableJobs, async (id, payload) => {
+    const file = { ...payload.file, buffer: Buffer.from(payload.file.content, "base64") };
+    const result = await processUploadedFile(payload.user, file, payload.metadata, payload.repository, `up-${id}`);
+    return { doc: { id: result.doc.id, title: result.doc.title }, sectionCount: result.sectionCount,
+      piiRedactedCount: result.piiRedactedCount };
+  });
+}
+
+export async function closeDocumentServices() {
+  await Promise.all([documentStore.close(), durableJobs?.close()]);
+}
 
 export function createApp() {
   return app;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-app.listen(PORT, () => {
+if (process.env.NODE_ENV === "production" && !durableJobs) {
+  throw new Error("DATABASE_URL is required in production.");
+}
+if (durableJobs) {
+  await durableJobs.initialize();
+  await documentStore.list();
+}
+const stopWorker = durableJobs && process.env.JOB_WORKER !== "external" ? startDocumentWorker() : null;
+const server = app.listen(PORT, () => {
   const keySet = Boolean((process.env.GEMINI_API_KEY || "").trim());
   console.log(`GovGuide AI running at http://localhost:${PORT}`);
   console.log(
@@ -785,5 +861,13 @@ app.listen(PORT, () => {
       ? `Mode: Live Gemini (${MODEL}, backup: ${FALLBACK_MODEL})`
       : "Mode: Local Grounded Fallback (add GEMINI_API_KEY to .env for live Gemini)"
   );
+});
+let stopping = false;
+for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, async () => {
+  if (stopping) return;
+  stopping = true;
+  await new Promise(resolve => server.close(resolve));
+  if (stopWorker) await stopWorker();
+  await closeDocumentServices();
 });
 }

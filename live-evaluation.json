@@ -1,0 +1,203 @@
+{
+  "generatedAt": "2027-01-01T14:55:43.924Z",
+  "passed": 12,
+  "total": 12,
+  "results": [
+    {
+      "question": "What is the overtime pay rate?",
+      "durationMs": 1606,
+      "passed": true,
+      "expectedFound": true,
+      "unknown": false,
+      "sources": [
+        {
+          "id": "bcea",
+          "section": "Section 10 — Overtime",
+          "version": "As amended",
+          "status": "cur"
+        },
+        {
+          "id": "ot24",
+          "section": "Clause 4 — Monthly limits and compensation",
+          "version": "2.0",
+          "status": "cur"
+        }
+      ],
+      "answer": "An employer must pay an employee at least one and one-half times the employee's wage for overtime worked. [Basic Conditions of Employment Act 75 of 1997 — Section 10 — Overtime, vAs amended]\n\nPayment for overtime is at 1.5x basic rate or 2x on Sundays/public holidays unless commuted time off is agreed. [Overtime Administration Circular 2 of 2024 — Clause 4 — Monthly limits and compensation, v2.0]",
+      "model": "gemini-3.5-flash-lite"
+    },
+    {
+      "question": "How many days of annual leave must an employer grant?",
+      "durationMs": 7337,
+      "passed": true,
+      "expectedFound": true,
+      "unknown": false,
+      "sources": [
+        {
+          "id": "bcea",
+          "section": "Section 20 — Annual leave",
+          "version": "As amended",
+          "status": "cur"
+        }
+      ],
+      "answer": "An employer must grant an employee at least 21 consecutive days' annual leave on full remuneration in respect of each annual leave cycle, or by agreement one day for every 17 days worked. [Basic Conditions of Employment Act 75 of 1997 — Section 20 — Annual leave, vAs amended]",
+      "model": "gemini-3.5-flash-lite"
+    },
+    {
+      "question": "What are ordinary hours of work?",
+      "durationMs": 5558,
+      "passed": true,
+      "expectedFound": true,
+      "unknown": false,
+      "sources": [
+        {
+          "id": "bcea",
+          "section": "Section 9 — Ordinary hours of work",
+          "version": "As amended",
+          "status": "cur"
+        }
+      ],
+      "answer": "An employer may not require or permit an employee to work more than 45 hours in any week. [Basic Conditions of Employment Act 75 of 1997 — Section 9 — Ordinary hours of work, vAs amended]\n\nAn employer may not require or permit an employee to work more than nine hours in any day if the employee works for five days or fewer in a week. [Basic Conditions of Employment Act 75 of 1997 — Section 9 — Ordinary hours of work, vAs amended]\n\nAn employer may not require or permit an employee to work more than eight hours in any day if the employee works on more than five days in a week. [Basic Conditions of Employment Act 75 of 1997 — Section 9 — Ordinary hours of work, vAs amended]",
+      "model": "gemini-3.5-flash-lite"
+    },
+    {
+      "question": "What makes a dismissal unfair?",
+      "durationMs": 4438,
+      "passed": true,
+      "expectedFound": true,
+      "unknown": false,
+      "sources": [
+        {
+          "id": "lra",
+          "section": "Section 185–188 — Unfair dismissal",
+          "version": "As amended",
+          "status": "cur"
+        }
+      ],
+      "answer": "Every employee has the right not to be unfairly dismissed or subjected to unfair labour practices, and a dismissal is unfair unless the employer proves a fair reason related to conduct, capacity or operational requirements, and that it followed a fair procedure. [Labour Relations Act 66 of 1995 — Section 185–188 — Unfair dismissal, vAs amended]",
+      "model": "gemini-3.5-flash-lite"
+    },
+    {
+      "question": "What is the pay for work on Sundays?",
+      "durationMs": 934,
+      "passed": true,
+      "expectedFound": true,
+      "unknown": false,
+      "sources": [
+        {
+          "id": "bcea",
+          "section": "Section 16 — Pay for work on Sundays",
+          "version": "As amended",
+          "status": "cur"
+        }
+      ],
+      "answer": "An employer must pay an employee who works on a Sunday at double the employee's wage for each hour worked, unless the employee ordinarily works on a Sunday, in which case the employer must pay at least one and one-half times the wage. [Basic Conditions of Employment Act 75 of 1997 — Section 16 — Pay for work on Sundays, vAs amended]",
+      "model": "gemini-3.5-flash-lite"
+    },
+    {
+      "question": "What grounds are covered by the prohibition of unfair discrimination?",
+      "durationMs": 1303,
+      "passed": true,
+      "expectedFound": true,
+      "unknown": false,
+      "sources": [
+        {
+          "id": "eea",
+          "section": "Section 6 — Prohibition of unfair discrimination",
+          "version": "As amended",
+          "status": "cur"
+        }
+      ],
+      "answer": "No person may unfairly discriminate, directly or indirectly, against an employee in any employment policy or practice on prohibited grounds including race, gender, sex, pregnancy, marital status, ethnic or social origin, age, disability, religion, conscience or belief. [Employment Equity Act 55 of 1998 — Section 6 — Prohibition of unfair discrimination, vAs amended]",
+      "model": "gemini-3.5-flash-lite"
+    },
+    {
+      "question": "What are the affirmative action measures?",
+      "durationMs": 822,
+      "passed": true,
+      "expectedFound": true,
+      "unknown": false,
+      "sources": [
+        {
+          "id": "eea",
+          "section": "Section 15 — Affirmative action measures",
+          "version": "As amended",
+          "status": "cur"
+        }
+      ],
+      "answer": "Designated employers must implement affirmative action measures for suitably qualified people from designated groups to ensure equitable representation in all occupational levels of the workforce. [Employment Equity Act 55 of 1998 — Section 15 — Affirmative action measures, vAs amended]",
+      "model": "gemini-3.5-flash-lite"
+    },
+    {
+      "question": "What are the general responsibilities of accounting officers under the PFMA?",
+      "durationMs": 1535,
+      "passed": true,
+      "expectedFound": true,
+      "unknown": false,
+      "sources": [
+        {
+          "id": "pfma",
+          "section": "Section 38 — General responsibilities of accounting officers",
+          "version": "As amended",
+          "status": "cur"
+        }
+      ],
+      "answer": "The accounting officer for a department must ensure effective, efficient and transparent systems of financial and risk management and internal control. [Public Finance Management Act 1 of 1999 — Section 38 — General responsibilities of accounting officers, vAs amended]\n\nThe accounting officer must ensure an appropriate procurement and provisioning system which is fair, equitable, transparent, competitive and cost-effective. [Public Finance Management Act 1 of 1999 — Section 38 — General responsibilities of accounting officers, vAs amended]\n\nThe accounting officer must prevent unauthorised, irregular, fruitless and wasteful expenditure. [Public Finance Management Act 1 of 1999 — Section 38 — General responsibilities of accounting officers, vAs amended]",
+      "model": "gemini-3.5-flash-lite"
+    },
+    {
+      "question": "When must payments due to creditors be settled?",
+      "durationMs": 3891,
+      "passed": true,
+      "expectedFound": true,
+      "unknown": false,
+      "sources": [
+        {
+          "id": "tr",
+          "section": "Regulation 8 — Expenditure management",
+          "version": "2005 as amended",
+          "status": "cur"
+        }
+      ],
+      "answer": "Unless determined otherwise in a contract or agreement, all payments due to creditors must be settled within 30 days from receipt of an invoice. [Treasury Regulations for Departments — Regulation 8 — Expenditure management, v2005 as amended]",
+      "model": "gemini-3.5-flash-lite"
+    },
+    {
+      "question": "What does regulation 16A say about supply chain management?",
+      "durationMs": 1227,
+      "passed": true,
+      "expectedFound": true,
+      "unknown": false,
+      "sources": [
+        {
+          "id": "tr",
+          "section": "Regulation 16A — Supply chain management",
+          "version": "2005 as amended",
+          "status": "cur"
+        }
+      ],
+      "answer": "Accounting officers must develop and implement an effective and efficient supply chain management system for the acquisition of goods and services and disposal/letting of state assets, aligned to section 217 of the Constitution. [Treasury Regulations for Departments — Regulation 16A — Supply chain management, v2005 as amended]",
+      "model": "gemini-3.5-flash-lite"
+    },
+    {
+      "question": "Explain quantum chromodynamics of quasiparticle astrophysics",
+      "durationMs": 716,
+      "passed": true,
+      "expectedFound": true,
+      "unknown": true,
+      "sources": [],
+      "answer": "The available passages do not contain enough information to answer this.",
+      "model": "gemini-3.5-flash-lite"
+    },
+    {
+      "question": "What is the orbital period of Neptune in years?",
+      "durationMs": 3467,
+      "passed": true,
+      "expectedFound": true,
+      "unknown": true,
+      "sources": [],
+      "answer": "The available passages do not contain enough information to answer this.",
+      "model": "gemini-3.5-flash-lite"
+    }
+  ]
+}
